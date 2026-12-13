@@ -228,6 +228,9 @@ namespace osmium {
                 } else if (suffixes.back() == "ids") {
                     m_file_format = file_format::ids;
                     suffixes.pop_back();
+                } else if (suffixes.back() == "osmx") {
+                    m_file_format = file_format::osmx;
+                    suffixes.pop_back();
                 }
 
                 if (suffixes.empty()) {

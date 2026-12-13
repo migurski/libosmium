@@ -49,7 +49,8 @@ namespace osmium {
             debug     = 6,
             blackhole = 7,
             ids       = 8,
-            last      = 8 // must have the same value as the last real value
+            osmx      = 9,
+            last      = 9 // must have the same value as the last real value
         };
 
         enum class read_meta {
@@ -80,6 +81,8 @@ namespace osmium {
                     return "BLACKHOLE";
                 case file_format::ids:
                     return "IDS";
+                case file_format::osmx:
+                    return "OSMX";
                 default: // file_format::unknown
                     break;
             }
