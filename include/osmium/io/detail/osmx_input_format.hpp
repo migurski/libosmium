@@ -85,6 +85,10 @@ namespace osmium {
                 explicit LmdbReader(const std::string& path) {
                     check(mdb_env_create(&m_env), "mdb_env_create");
                     check(mdb_env_set_maxdbs(m_env, 12), "mdb_env_set_maxdbs");
+                    // Set map size large enough for any .osmx file.
+                    // For read-only, this just sets the mmap window.
+                    check(mdb_env_set_mapsize(m_env, 4ULL * 1024 * 1024 * 1024),
+                          "mdb_env_set_mapsize");
                     // Open read-only, no locking (single reader)
                     check(mdb_env_open(m_env, path.c_str(),
                                        MDB_RDONLY | MDB_NOSUBDIR | MDB_NOLOCK,
