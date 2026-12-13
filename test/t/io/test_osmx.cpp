@@ -3,6 +3,7 @@
 #include "utils.hpp"
 
 #include <osmium/io/file.hpp>
+#include <osmium/io/osmx_input.hpp>
 #include <osmium/io/reader.hpp>
 #include <osmium/osm/node.hpp>
 #include <osmium/osm/way.hpp>
@@ -86,7 +87,7 @@ TEST_CASE("Read .osmx way has correct node refs and tags") {
                     REQUIRE(way.nodes().size() == 2);
                     REQUIRE(way.nodes()[0].ref() == 10);
                     REQUIRE(way.nodes()[1].ref() == 11);
-                    REQUIRE(std::string{way.tags().get_value_by_key("highway")} == "primary");
+                    REQUIRE(std::string(way.tags().get_value_by_key("highway")) == "primary");
                     found = true;
                 }
             }
@@ -107,8 +108,9 @@ TEST_CASE("Read .osmx relation has correct members") {
                 const auto& relation = static_cast<const osmium::Relation&>(item);
                 if (relation.id() == 30) {
                     REQUIRE(relation.members().size() == 1);
-                    REQUIRE(relation.members()[0].ref() == 10);
-                    REQUIRE(std::string{relation.members()[0].role()} == "none");
+                    const auto& first_member = *relation.members().begin();
+                    REQUIRE(first_member.ref() == 10);
+                    REQUIRE(std::string(first_member.role()) == "none");
                     found = true;
                 }
             }
