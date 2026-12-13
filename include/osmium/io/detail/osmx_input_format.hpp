@@ -35,8 +35,8 @@ deserialization via generated C++ bindings.
 #include <capnp/serialize.h>
 #include <kj/array.h>
 
-// Generated from osmx.capnp by capnpc -oc++
-#include <osmium/io/detail/osmx.capnp.h>
+// Generated from osmx.capnp by capnpc -oc++ (lives in /src/src/)
+#include "osmx.capnp.h"
 
 #include <lmdb.h>
 
@@ -246,7 +246,7 @@ namespace osmium {
                             if (rc == 0) {
                                 // Tagged node — read capnp message for tags
                                 auto reader = make_capnp_reader(node_data);
-                                auto node_msg = reader.getRoot<Node>();
+                                auto node_msg = reader.getRoot<::Node>();
                                 add_tags_from_capnp(
                                     node_builder, node_msg);
                             }
@@ -272,7 +272,7 @@ namespace osmium {
                         std::memcpy(&way_id, key.mv_data, sizeof(way_id));
 
                         auto reader = make_capnp_reader(data);
-                        auto way = reader.getRoot<Way>();
+                        auto way = reader.getRoot<::Way>();
 
                         {
                             osmium::builder::WayBuilder way_builder{buffer};
@@ -317,7 +317,7 @@ namespace osmium {
                         std::memcpy(&rel_id, key.mv_data, sizeof(rel_id));
 
                         auto reader = make_capnp_reader(data);
-                        auto rel = reader.getRoot<Relation>();
+                        auto rel = reader.getRoot<::Relation>();
 
                         {
                             osmium::builder::RelationBuilder rel_builder{
@@ -336,15 +336,15 @@ namespace osmium {
 
                                     osmium::item_type member_type;
                                     switch (type_val) {
-                                        case RelationMember::Type::NODE:
+                                        case ::RelationMember::Type::NODE:
                                             member_type =
                                                 osmium::item_type::node;
                                             break;
-                                        case RelationMember::Type::WAY:
+                                        case ::RelationMember::Type::WAY:
                                             member_type =
                                                 osmium::item_type::way;
                                             break;
-                                        case RelationMember::Type::RELATION:
+                                        case ::RelationMember::Type::RELATION:
                                             member_type =
                                                 osmium::item_type::relation;
                                             break;
