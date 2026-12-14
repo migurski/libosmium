@@ -28,6 +28,7 @@ deserialization via generated C++ bindings.
 #include <osmium/memory/buffer.hpp>
 #include <osmium/osm/entity_bits.hpp>
 #include <osmium/osm/location.hpp>
+#include <osmium/osm/timestamp.hpp>
 #include <osmium/osm/types.hpp>
 #include <osmium/thread/util.hpp>
 
@@ -149,6 +150,27 @@ namespace osmium {
                 return capnp::FlatArrayMessageReader{words};
             }
 
+            // Read metadata from a capnp message and set it on the
+            // osmium object. Sets version, timestamp, changeset, uid.
+            template <typename Reader>
+            inline void set_metadata_from_capnp(
+                    osmium::OSMObject& object,
+                    Reader reader) {
+                if (!reader.hasMetadata()) return;
+                auto meta = reader.getMetadata();
+                object.set_version(
+                    static_cast<osmium::object_version_type>(
+                        meta.getVersion()));
+                object.set_timestamp(osmium::Timestamp{
+                    static_cast<uint32_t>(meta.getTimestamp())});
+                object.set_changeset(
+                    static_cast<osmium::changeset_id_type>(
+                        meta.getChangeset()));
+                object.set_uid(
+                    static_cast<osmium::user_id_type>(
+                        meta.getUid()));
+            }
+
             // Read a capnp Text list (alternating key, value strings)
             // and add them as tags to the builder.
             template <typename Reader>
@@ -244,9 +266,10 @@ namespace osmium {
                             node.set_location(osmium::Location{lon_i, lat_i});
 
                             if (rc == 0) {
-                                // Tagged node — read capnp message for tags
+                                // Tagged node — read capnp message for tags + metadata
                                 auto reader = make_capnp_reader(node_data);
                                 auto node_msg = reader.getRoot<::Node>();
+                                set_metadata_from_capnp(node, node_msg);
                                 add_tags_from_capnp(
                                     node_builder, node_msg);
                             }
@@ -276,8 +299,10 @@ namespace osmium {
 
                         {
                             osmium::builder::WayBuilder way_builder{buffer};
-                            way_builder.object().set_id(
+                            osmium::Way& way_obj = way_builder.object();
+                            way_obj.set_id(
                                 static_cast<osmium::object_id_type>(way_id));
+                            set_metadata_from_capnp(way_obj, way);
 
                             // Way node references
                             if (way.hasNodes()) {
@@ -322,8 +347,11 @@ namespace osmium {
                         {
                             osmium::builder::RelationBuilder rel_builder{
                                 buffer};
-                            rel_builder.object().set_id(
+                            osmium::Relation& rel_obj =
+                                rel_builder.object();
+                            rel_obj.set_id(
                                 static_cast<osmium::object_id_type>(rel_id));
+                            set_metadata_from_capnp(rel_obj, rel);
 
                             // Relation members
                             if (rel.hasMembers()) {
