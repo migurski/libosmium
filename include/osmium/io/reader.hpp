@@ -273,7 +273,7 @@ namespace osmium {
 
                 if (file.buffer()) {
                     decompressor = factory.create_decompressor(file.compression(), file.buffer(), file.buffer_size());
-                } else if (file.format() == file_format::pbf) {
+                } else if (file.format() == file_format::pbf || file.format() == file_format::osmx) {
                     decompressor = std::unique_ptr<Decompressor>{new DummyDecompressor{}};
                 } else {
                     decompressor = factory.create_decompressor(file.compression(), fd);
