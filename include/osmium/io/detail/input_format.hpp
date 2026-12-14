@@ -48,7 +48,9 @@ DEALINGS IN THE SOFTWARE.
 #include <future>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace osmium {
 
@@ -68,6 +70,10 @@ namespace osmium {
                 osmium::io::buffers_type buffers_kind;
                 bool want_buffered_pages_removed;
                 std::string filename;
+                // Optional ID filter for seek-based access (.osmx).
+                // When non-empty, the osmx parser uses mdb_get() seeks
+                // instead of full cursor scans.
+                std::vector<int64_t> id_filter;
             };
 
             class Parser {

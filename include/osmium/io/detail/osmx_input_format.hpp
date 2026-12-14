@@ -69,11 +69,13 @@ deserialization via generated C++ bindings.
 
 #include <lmdb.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace osmium {
 
@@ -224,6 +226,9 @@ namespace osmium {
                 };
 
                 std::string m_filename;
+                // Sorted IDs for seek-based access. When non-empty,
+                // read methods use mdb_get() instead of cursor scans.
+                std::vector<int64_t> m_id_filter;
 
                 osmium::memory::Buffer new_buffer() {
                     return osmium::memory::Buffer{
@@ -244,6 +249,44 @@ namespace osmium {
                     }
                 }
 
+                // Build a single node from LMDB data and add to buffer.
+                void build_node(LmdbReader& lmdb, MDB_dbi nodes_dbi,
+                                uint64_t node_id,
+                                const int32_t* loc_data,
+                                osmium::memory::Buffer& buffer) {
+                    int32_t lon_i = loc_data[0];
+                    int32_t lat_i = loc_data[1];
+                    int32_t version = loc_data[2];
+
+                    // Check if this node has tags (exists in "nodes" db)
+                    MDB_val node_key;
+                    node_key.mv_size = sizeof(node_id);
+                    node_key.mv_data = &node_id;
+                    MDB_val node_data;
+                    int rc = mdb_get(lmdb.txn(), nodes_dbi,
+                                     &node_key, &node_data);
+
+                    {
+                        osmium::builder::NodeBuilder node_builder{buffer};
+                        osmium::Node& node = node_builder.object();
+                        node.set_id(static_cast<osmium::object_id_type>(
+                            node_id));
+                        node.set_version(
+                            static_cast<osmium::object_version_type>(
+                                version));
+                        node.set_location(osmium::Location{lon_i, lat_i});
+
+                        if (rc == 0) {
+                            auto reader = make_capnp_reader(node_data);
+                            auto node_msg = reader.getRoot<::Node>();
+                            set_metadata_from_capnp(node, node_msg);
+                            add_tags_from_capnp(node_builder, node_msg);
+                        }
+                    }
+                    buffer.commit();
+                    maybe_flush(buffer);
+                }
+
                 // --- Node reading ---
                 // All nodes are in "locations" (lon, lat, version).
                 // Tagged nodes also appear in "nodes" (capnp with tags).
@@ -258,53 +301,70 @@ namespace osmium {
                     MDB_dbi nodes_dbi = lmdb.open_db(
                         "nodes", MDB_INTEGERKEY);
 
+                    if (!m_id_filter.empty()) {
+                        // Seek-based: look up each requested ID directly
+                        for (int64_t id : m_id_filter) {
+                            uint64_t uid = static_cast<uint64_t>(id);
+                            MDB_val key;
+                            key.mv_size = sizeof(uid);
+                            key.mv_data = &uid;
+                            MDB_val data;
+                            int rc = mdb_get(lmdb.txn(), locations_dbi,
+                                             &key, &data);
+                            if (rc == MDB_NOTFOUND) continue;
+                            if (rc != 0) {
+                                throw std::runtime_error{
+                                    std::string{"mdb_get locations: "} +
+                                    mdb_strerror(rc)};
+                            }
+                            build_node(lmdb, nodes_dbi, uid,
+                                       static_cast<const int32_t*>(data.mv_data),
+                                       buffer);
+                        }
+                        return;
+                    }
+
+                    // Full cursor scan (no ID filter)
                     LmdbCursor loc_cursor{lmdb.txn(), locations_dbi};
                     MDB_val key, data;
 
                     while (loc_cursor.get(&key, &data, MDB_NEXT)) {
                         uint64_t node_id;
                         std::memcpy(&node_id, key.mv_data, sizeof(node_id));
+                        build_node(lmdb, nodes_dbi, node_id,
+                                   static_cast<const int32_t*>(data.mv_data),
+                                   buffer);
+                    }
+                }
 
-                        // Location value: 12 bytes = lon_i32, lat_i32, version_i32
-                        const auto* loc_data =
-                            static_cast<const int32_t*>(data.mv_data);
-                        int32_t lon_i = loc_data[0];
-                        int32_t lat_i = loc_data[1];
-                        int32_t version = loc_data[2];
+                // Build a single way from LMDB data and add to buffer.
+                void build_way(uint64_t way_id, const MDB_val& data,
+                               osmium::memory::Buffer& buffer) {
+                    auto reader = make_capnp_reader(data);
+                    auto way = reader.getRoot<::Way>();
 
-                        // Check if this node has tags (exists in "nodes" db)
-                        MDB_val node_key;
-                        node_key.mv_size = sizeof(node_id);
-                        node_key.mv_data = &node_id;
-                        MDB_val node_data;
-                        int rc = mdb_get(lmdb.txn(), nodes_dbi,
-                                         &node_key, &node_data);
+                    {
+                        osmium::builder::WayBuilder way_builder{buffer};
+                        osmium::Way& way_obj = way_builder.object();
+                        way_obj.set_id(
+                            static_cast<osmium::object_id_type>(way_id));
+                        set_metadata_from_capnp(way_obj, way);
 
-                        {
-                            osmium::builder::NodeBuilder node_builder{buffer};
-                            osmium::Node& node = node_builder.object();
-                            node.set_id(static_cast<osmium::object_id_type>(
-                                node_id));
-                            node.set_version(
-                                static_cast<osmium::object_version_type>(
-                                    version));
-                            // .osmx stores coords as int32 / 1e7
-                            // osmium Location stores coords as int32 / 1e7
-                            // -- same encoding, direct assignment
-                            node.set_location(osmium::Location{lon_i, lat_i});
-
-                            if (rc == 0) {
-                                // Tagged node: read capnp message for tags + metadata
-                                auto reader = make_capnp_reader(node_data);
-                                auto node_msg = reader.getRoot<::Node>();
-                                set_metadata_from_capnp(node, node_msg);
-                                add_tags_from_capnp(
-                                    node_builder, node_msg);
+                        if (way.hasNodes()) {
+                            auto nodes = way.getNodes();
+                            osmium::builder::WayNodeListBuilder wnl{
+                                way_builder};
+                            for (auto ref : nodes) {
+                                wnl.add_node_ref(
+                                    static_cast<osmium::object_id_type>(
+                                        ref));
                             }
                         }
-                        buffer.commit();
-                        maybe_flush(buffer);
+
+                        add_tags_from_capnp(way_builder, way);
                     }
+                    buffer.commit();
+                    maybe_flush(buffer);
                 }
 
                 // --- Way reading ---
@@ -315,41 +375,91 @@ namespace osmium {
                     }
 
                     MDB_dbi ways_dbi = lmdb.open_db("ways", MDB_INTEGERKEY);
+
+                    if (!m_id_filter.empty()) {
+                        for (int64_t id : m_id_filter) {
+                            uint64_t uid = static_cast<uint64_t>(id);
+                            MDB_val key;
+                            key.mv_size = sizeof(uid);
+                            key.mv_data = &uid;
+                            MDB_val data;
+                            int rc = mdb_get(lmdb.txn(), ways_dbi,
+                                             &key, &data);
+                            if (rc == MDB_NOTFOUND) continue;
+                            if (rc != 0) {
+                                throw std::runtime_error{
+                                    std::string{"mdb_get ways: "} +
+                                    mdb_strerror(rc)};
+                            }
+                            build_way(uid, data, buffer);
+                        }
+                        return;
+                    }
+
                     LmdbCursor cursor{lmdb.txn(), ways_dbi};
                     MDB_val key, data;
 
                     while (cursor.get(&key, &data, MDB_NEXT)) {
                         uint64_t way_id;
                         std::memcpy(&way_id, key.mv_data, sizeof(way_id));
-
-                        auto reader = make_capnp_reader(data);
-                        auto way = reader.getRoot<::Way>();
-
-                        {
-                            osmium::builder::WayBuilder way_builder{buffer};
-                            osmium::Way& way_obj = way_builder.object();
-                            way_obj.set_id(
-                                static_cast<osmium::object_id_type>(way_id));
-                            set_metadata_from_capnp(way_obj, way);
-
-                            // Way node references
-                            if (way.hasNodes()) {
-                                auto nodes = way.getNodes();
-                                osmium::builder::WayNodeListBuilder wnl{
-                                    way_builder};
-                                for (auto ref : nodes) {
-                                    wnl.add_node_ref(
-                                        static_cast<osmium::object_id_type>(
-                                            ref));
-                                }
-                            }
-
-                            // Way tags
-                            add_tags_from_capnp(way_builder, way);
-                        }
-                        buffer.commit();
-                        maybe_flush(buffer);
+                        build_way(way_id, data, buffer);
                     }
+                }
+
+                // Build a single relation from LMDB data and add to buffer.
+                void build_relation(uint64_t rel_id, const MDB_val& data,
+                                    osmium::memory::Buffer& buffer) {
+                    auto reader = make_capnp_reader(data);
+                    auto rel = reader.getRoot<::Relation>();
+
+                    {
+                        osmium::builder::RelationBuilder rel_builder{
+                            buffer};
+                        osmium::Relation& rel_obj =
+                            rel_builder.object();
+                        rel_obj.set_id(
+                            static_cast<osmium::object_id_type>(rel_id));
+                        set_metadata_from_capnp(rel_obj, rel);
+
+                        if (rel.hasMembers()) {
+                            auto members = rel.getMembers();
+                            osmium::builder::RelationMemberListBuilder
+                                rml{rel_builder};
+                            for (auto member : members) {
+                                auto ref = member.getRef();
+                                auto type_val = member.getType();
+
+                                osmium::item_type member_type;
+                                switch (type_val) {
+                                    case ::RelationMember::Type::NODE:
+                                        member_type =
+                                            osmium::item_type::node;
+                                        break;
+                                    case ::RelationMember::Type::WAY:
+                                        member_type =
+                                            osmium::item_type::way;
+                                        break;
+                                    case ::RelationMember::Type::RELATION:
+                                        member_type =
+                                            osmium::item_type::relation;
+                                        break;
+                                    default:
+                                        member_type =
+                                            osmium::item_type::node;
+                                }
+
+                                rml.add_member(
+                                    member_type,
+                                    static_cast<osmium::object_id_type>(
+                                        ref),
+                                    member.getRole().cStr());
+                            }
+                        }
+
+                        add_tags_from_capnp(rel_builder, rel);
+                    }
+                    buffer.commit();
+                    maybe_flush(buffer);
                 }
 
                 // --- Relation reading ---
@@ -362,66 +472,34 @@ namespace osmium {
 
                     MDB_dbi rels_dbi = lmdb.open_db(
                         "relations", MDB_INTEGERKEY);
+
+                    if (!m_id_filter.empty()) {
+                        for (int64_t id : m_id_filter) {
+                            uint64_t uid = static_cast<uint64_t>(id);
+                            MDB_val key;
+                            key.mv_size = sizeof(uid);
+                            key.mv_data = &uid;
+                            MDB_val data;
+                            int rc = mdb_get(lmdb.txn(), rels_dbi,
+                                             &key, &data);
+                            if (rc == MDB_NOTFOUND) continue;
+                            if (rc != 0) {
+                                throw std::runtime_error{
+                                    std::string{"mdb_get relations: "} +
+                                    mdb_strerror(rc)};
+                            }
+                            build_relation(uid, data, buffer);
+                        }
+                        return;
+                    }
+
                     LmdbCursor cursor{lmdb.txn(), rels_dbi};
                     MDB_val key, data;
 
                     while (cursor.get(&key, &data, MDB_NEXT)) {
                         uint64_t rel_id;
                         std::memcpy(&rel_id, key.mv_data, sizeof(rel_id));
-
-                        auto reader = make_capnp_reader(data);
-                        auto rel = reader.getRoot<::Relation>();
-
-                        {
-                            osmium::builder::RelationBuilder rel_builder{
-                                buffer};
-                            osmium::Relation& rel_obj =
-                                rel_builder.object();
-                            rel_obj.set_id(
-                                static_cast<osmium::object_id_type>(rel_id));
-                            set_metadata_from_capnp(rel_obj, rel);
-
-                            // Relation members
-                            if (rel.hasMembers()) {
-                                auto members = rel.getMembers();
-                                osmium::builder::RelationMemberListBuilder
-                                    rml{rel_builder};
-                                for (auto member : members) {
-                                    auto ref = member.getRef();
-                                    auto type_val = member.getType();
-
-                                    osmium::item_type member_type;
-                                    switch (type_val) {
-                                        case ::RelationMember::Type::NODE:
-                                            member_type =
-                                                osmium::item_type::node;
-                                            break;
-                                        case ::RelationMember::Type::WAY:
-                                            member_type =
-                                                osmium::item_type::way;
-                                            break;
-                                        case ::RelationMember::Type::RELATION:
-                                            member_type =
-                                                osmium::item_type::relation;
-                                            break;
-                                        default:
-                                            member_type =
-                                                osmium::item_type::node;
-                                    }
-
-                                    rml.add_member(
-                                        member_type,
-                                        static_cast<osmium::object_id_type>(
-                                            ref),
-                                        member.getRole().cStr());
-                                }
-                            }
-
-                            // Relation tags
-                            add_tags_from_capnp(rel_builder, rel);
-                        }
-                        buffer.commit();
-                        maybe_flush(buffer);
+                        build_relation(rel_id, data, buffer);
                     }
                 }
 
@@ -429,7 +507,10 @@ namespace osmium {
 
                 explicit OSMXParser(parser_arguments& args) :
                     Parser(args),
-                    m_filename(std::move(args.filename)) {
+                    m_filename(std::move(args.filename)),
+                    m_id_filter(std::move(args.id_filter)) {
+                    // Sort for efficient iteration in ID order
+                    std::sort(m_id_filter.begin(), m_id_filter.end());
                 }
 
                 OSMXParser(const OSMXParser&) = delete;

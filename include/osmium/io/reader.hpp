@@ -56,6 +56,7 @@ DEALINGS IN THE SOFTWARE.
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #ifndef _WIN32
 # include <sys/wait.h>
@@ -132,6 +133,7 @@ namespace osmium {
             osmium::osm_entity_bits::type m_read_which_entities = osmium::osm_entity_bits::all;
             osmium::io::read_meta m_read_metadata = osmium::io::read_meta::yes;
             osmium::io::buffers_type m_buffers_kind = osmium::io::buffers_type::any;
+            std::vector<int64_t> m_id_filter;
 
             void set_option(osmium::thread::Pool& pool) noexcept {
                 m_pool = &pool;
@@ -154,6 +156,10 @@ namespace osmium {
                 m_buffers_kind = value;
             }
 
+            void set_option(std::vector<int64_t> value) noexcept {
+                m_id_filter = std::move(value);
+            }
+
             // This function will run in a separate thread.
             static void parser_thread(osmium::thread::Pool& pool,
                                       int fd,
@@ -166,7 +172,8 @@ namespace osmium {
                                       osmium::io::read_meta read_metadata,
                                       osmium::io::buffers_type buffers_kind,
                                       bool want_buffered_pages_removed,
-                                      std::string filename) {
+                                      std::string filename,
+                                      std::vector<int64_t> id_filter) {
                 std::promise<osmium::io::Header> promise{std::move(header_promise)};
                 osmium::io::detail::parser_arguments args = {
                     pool,
@@ -179,7 +186,8 @@ namespace osmium {
                     read_metadata,
                     buffers_kind,
                     want_buffered_pages_removed,
-                    std::move(filename)};
+                    std::move(filename),
+                    std::move(id_filter)};
                 creator(args)->parse();
             }
 
@@ -349,7 +357,8 @@ namespace osmium {
                                                           std::move(header_promise), &m_offset, m_read_which_entities,
                                                           m_read_metadata, m_buffers_kind,
                                                           m_decompressor->want_buffered_pages_removed(),
-                                                          m_file.filename()};
+                                                          m_file.filename(),
+                                                          std::move(m_id_filter)};
             }
 
             template <typename... TArgs>
