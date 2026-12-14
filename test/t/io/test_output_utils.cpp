@@ -2,21 +2,27 @@
 
 #include <osmium/io/detail/string_util.hpp>
 
+#include <cctype>
+#include <cstring>
 #include <iterator>
 #include <locale>
 #include <stdexcept>
 #include <string>
 
+namespace {
+
 // From C++20 we need to handle unicode literals differently
 #ifdef __cpp_char8_t
-static const char* u8cast(const char8_t *s) noexcept {
+const char* u8cast(const char8_t *s) noexcept {
     return reinterpret_cast<const char*>(s);
 }
 #else
-static const char* u8cast(const char *s) noexcept {
+const char* u8cast(const char *s) noexcept {
     return s;
 }
 #endif
+
+} // anonymous namespace
 
 TEST_CASE("output formatted with small results") {
     std::string out;
@@ -223,5 +229,25 @@ TEST_CASE("incomplete Unicode codepoint") {
         it = s;
         REQUIRE_THROWS_AS(osmium::io::detail::next_utf8_codepoint(&it, s + i), std::out_of_range);
     }
+}
+
+TEST_CASE("utf-8 check for valid UTF-8") {
+    REQUIRE(osmium::io::detail::utf8_check("") == nullptr);
+    REQUIRE(osmium::io::detail::utf8_check("a") == nullptr);
+    REQUIRE(osmium::io::detail::utf8_check("abc") == nullptr);
+
+    const char* s = u8cast(u8"\n_\u01a2_\u30dc_\U0001d11e_\U0001f680");
+    REQUIRE(osmium::io::detail::utf8_check(s) == nullptr);
+}
+
+TEST_CASE("utf-8 check for illegal value") {
+    const char* s = "abc\xff";
+    REQUIRE(osmium::io::detail::utf8_check(s) != nullptr);
+}
+
+TEST_CASE("utf-8 check for incomplete Unicode codepoint") {
+    std::string s{u8cast(u8"\U0001f680")}; // rocket
+    s.resize(s.size() - 1);
+    REQUIRE(osmium::io::detail::utf8_check(s.c_str()) != nullptr);
 }
 
