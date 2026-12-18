@@ -503,6 +503,89 @@ namespace osmium {
                     }
                 }
 
+                // Expand m_id_filter with member dependencies.
+                // For each relation ID, look up its member way refs.
+                // For each way ID (original + from relations), look up
+                // its node refs. This ensures the multipolygon assembler
+                // and node location handler have the data they need.
+                void expand_id_filter(LmdbReader& lmdb) {
+                    if (m_id_filter.empty()) return;
+
+                    MDB_dbi rels_dbi = lmdb.open_db(
+                        "relations", MDB_INTEGERKEY);
+                    MDB_dbi ways_dbi = lmdb.open_db(
+                        "ways", MDB_INTEGERKEY);
+
+                    std::vector<int64_t> extra_way_ids;
+                    std::vector<int64_t> extra_node_ids;
+
+                    // Relations → member way IDs
+                    for (int64_t id : m_id_filter) {
+                        uint64_t uid = static_cast<uint64_t>(id);
+                        MDB_val key;
+                        key.mv_size = sizeof(uid);
+                        key.mv_data = &uid;
+                        MDB_val data;
+                        int rc = mdb_get(lmdb.txn(), rels_dbi,
+                                         &key, &data);
+                        if (rc != 0) continue;
+
+                        auto reader = make_capnp_reader(data);
+                        auto rel = reader.getRoot<::Relation>();
+                        if (!rel.hasMembers()) continue;
+                        for (auto member : rel.getMembers()) {
+                            if (member.getType() ==
+                                ::RelationMember::Type::WAY) {
+                                extra_way_ids.push_back(
+                                    static_cast<int64_t>(member.getRef()));
+                            }
+                        }
+                    }
+
+                    // Merge extra way IDs into filter
+                    for (int64_t wid : extra_way_ids) {
+                        m_id_filter.push_back(wid);
+                    }
+
+                    // Ways → member node IDs (all ways in filter)
+                    // De-duplicate first
+                    std::sort(m_id_filter.begin(), m_id_filter.end());
+                    m_id_filter.erase(
+                        std::unique(m_id_filter.begin(),
+                                    m_id_filter.end()),
+                        m_id_filter.end());
+
+                    for (int64_t id : m_id_filter) {
+                        uint64_t uid = static_cast<uint64_t>(id);
+                        MDB_val key;
+                        key.mv_size = sizeof(uid);
+                        key.mv_data = &uid;
+                        MDB_val data;
+                        int rc = mdb_get(lmdb.txn(), ways_dbi,
+                                         &key, &data);
+                        if (rc != 0) continue;
+
+                        auto reader = make_capnp_reader(data);
+                        auto way = reader.getRoot<::Way>();
+                        if (!way.hasNodes()) continue;
+                        for (auto ref : way.getNodes()) {
+                            extra_node_ids.push_back(
+                                static_cast<int64_t>(ref));
+                        }
+                    }
+
+                    // Merge extra node IDs into filter
+                    for (int64_t nid : extra_node_ids) {
+                        m_id_filter.push_back(nid);
+                    }
+
+                    std::sort(m_id_filter.begin(), m_id_filter.end());
+                    m_id_filter.erase(
+                        std::unique(m_id_filter.begin(),
+                                    m_id_filter.end()),
+                        m_id_filter.end());
+                }
+
             public:
 
                 explicit OSMXParser(parser_arguments& args) :
@@ -540,6 +623,12 @@ namespace osmium {
                     }
 
                     LmdbReader lmdb{m_filename};
+
+                    // In seek mode, expand the ID filter with member
+                    // dependencies so that the multipolygon assembler
+                    // and node location handler have the data they need.
+                    expand_id_filter(lmdb);
+
                     osmium::memory::Buffer buffer = new_buffer();
 
                     read_nodes(lmdb, buffer);
