@@ -83,6 +83,17 @@ namespace osmium {
         } // namespace detail
 
         /**
+         * Typed seek IDs for .osmx LMDB point lookups. Pass an instance
+         * of this struct to Reader to enable seek mode with per-type ID
+         * filtering (instead of a full cursor scan).
+         */
+        struct seek_ids {
+            std::vector<int64_t> node_ids;
+            std::vector<int64_t> way_ids;
+            std::vector<int64_t> relation_ids;
+        };
+
+        /**
          * This is the user-facing interface for reading OSM files. Instantiate
          * an object of this class with a file name or osmium::io::File object
          * and then call read() on it in a loop until it returns an invalid
@@ -133,7 +144,9 @@ namespace osmium {
             osmium::osm_entity_bits::type m_read_which_entities = osmium::osm_entity_bits::all;
             osmium::io::read_meta m_read_metadata = osmium::io::read_meta::yes;
             osmium::io::buffers_type m_buffers_kind = osmium::io::buffers_type::any;
-            std::vector<int64_t> m_id_filter;
+            std::vector<int64_t> m_seek_node_ids;
+            std::vector<int64_t> m_seek_way_ids;
+            std::vector<int64_t> m_seek_relation_ids;
 
             void set_option(osmium::thread::Pool& pool) noexcept {
                 m_pool = &pool;
@@ -156,8 +169,10 @@ namespace osmium {
                 m_buffers_kind = value;
             }
 
-            void set_option(std::vector<int64_t> value) noexcept {
-                m_id_filter = std::move(value);
+            void set_option(osmium::io::seek_ids value) noexcept {
+                m_seek_node_ids = std::move(value.node_ids);
+                m_seek_way_ids = std::move(value.way_ids);
+                m_seek_relation_ids = std::move(value.relation_ids);
             }
 
             // This function will run in a separate thread.
@@ -173,7 +188,9 @@ namespace osmium {
                                       osmium::io::buffers_type buffers_kind,
                                       bool want_buffered_pages_removed,
                                       std::string filename,
-                                      std::vector<int64_t> id_filter) {
+                                      std::vector<int64_t> seek_node_ids,
+                                      std::vector<int64_t> seek_way_ids,
+                                      std::vector<int64_t> seek_relation_ids) {
                 std::promise<osmium::io::Header> promise{std::move(header_promise)};
                 osmium::io::detail::parser_arguments args = {
                     pool,
@@ -187,7 +204,9 @@ namespace osmium {
                     buffers_kind,
                     want_buffered_pages_removed,
                     std::move(filename),
-                    std::move(id_filter)};
+                    std::move(seek_node_ids),
+                    std::move(seek_way_ids),
+                    std::move(seek_relation_ids)};
                 creator(args)->parse();
             }
 
@@ -358,7 +377,9 @@ namespace osmium {
                                                           m_read_metadata, m_buffers_kind,
                                                           m_decompressor->want_buffered_pages_removed(),
                                                           m_file.filename(),
-                                                          std::move(m_id_filter)};
+                                                          std::move(m_seek_node_ids),
+                                                          std::move(m_seek_way_ids),
+                                                          std::move(m_seek_relation_ids)};
             }
 
             template <typename... TArgs>

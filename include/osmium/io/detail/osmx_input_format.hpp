@@ -226,9 +226,18 @@ namespace osmium {
                 };
 
                 std::string m_filename;
-                // Sorted IDs for seek-based access. When non-empty,
-                // read methods use mdb_get() instead of cursor scans.
-                std::vector<int64_t> m_id_filter;
+                // Sorted typed IDs for seek-based access. When any
+                // vector is non-empty, read methods use mdb_get()
+                // instead of cursor scans.
+                std::vector<int64_t> m_seek_node_ids;
+                std::vector<int64_t> m_seek_way_ids;
+                std::vector<int64_t> m_seek_relation_ids;
+
+                bool seek_mode() const {
+                    return !m_seek_node_ids.empty()
+                        || !m_seek_way_ids.empty()
+                        || !m_seek_relation_ids.empty();
+                }
 
                 osmium::memory::Buffer new_buffer() {
                     return osmium::memory::Buffer{
@@ -301,9 +310,9 @@ namespace osmium {
                     MDB_dbi nodes_dbi = lmdb.open_db(
                         "nodes", MDB_INTEGERKEY);
 
-                    if (!m_id_filter.empty()) {
-                        // Seek-based: look up each requested ID directly
-                        for (int64_t id : m_id_filter) {
+                    if (!m_seek_node_ids.empty()) {
+                        // Seek-based: look up each requested node ID
+                        for (int64_t id : m_seek_node_ids) {
                             uint64_t uid = static_cast<uint64_t>(id);
                             MDB_val key;
                             key.mv_size = sizeof(uid);
@@ -376,8 +385,8 @@ namespace osmium {
 
                     MDB_dbi ways_dbi = lmdb.open_db("ways", MDB_INTEGERKEY);
 
-                    if (!m_id_filter.empty()) {
-                        for (int64_t id : m_id_filter) {
+                    if (!m_seek_way_ids.empty()) {
+                        for (int64_t id : m_seek_way_ids) {
                             uint64_t uid = static_cast<uint64_t>(id);
                             MDB_val key;
                             key.mv_size = sizeof(uid);
@@ -473,8 +482,8 @@ namespace osmium {
                     MDB_dbi rels_dbi = lmdb.open_db(
                         "relations", MDB_INTEGERKEY);
 
-                    if (!m_id_filter.empty()) {
-                        for (int64_t id : m_id_filter) {
+                    if (!m_seek_relation_ids.empty()) {
+                        for (int64_t id : m_seek_relation_ids) {
                             uint64_t uid = static_cast<uint64_t>(id);
                             MDB_val key;
                             key.mv_size = sizeof(uid);
@@ -503,24 +512,24 @@ namespace osmium {
                     }
                 }
 
-                // Expand m_id_filter with member dependencies.
-                // For each relation ID, look up its member way refs.
-                // For each way ID (original + from relations), look up
-                // its node refs. This ensures the multipolygon assembler
-                // and node location handler have the data they need.
-                void expand_id_filter(LmdbReader& lmdb) {
-                    if (m_id_filter.empty()) return;
+                // Expand typed seek ID vectors with member dependencies.
+                // For each relation ID, look up its member way refs and
+                // append to m_seek_way_ids. For each way ID (original +
+                // from relations), look up its node refs and append to
+                // m_seek_node_ids. This ensures the multipolygon
+                // assembler and node location handler have the data
+                // they need. No ID ever touches a table it doesn't
+                // belong to.
+                void expand_seek_ids(LmdbReader& lmdb) {
+                    if (!seek_mode()) return;
 
                     MDB_dbi rels_dbi = lmdb.open_db(
                         "relations", MDB_INTEGERKEY);
                     MDB_dbi ways_dbi = lmdb.open_db(
                         "ways", MDB_INTEGERKEY);
 
-                    std::vector<int64_t> extra_way_ids;
-                    std::vector<int64_t> extra_node_ids;
-
                     // Relations → member way IDs
-                    for (int64_t id : m_id_filter) {
+                    for (int64_t id : m_seek_relation_ids) {
                         uint64_t uid = static_cast<uint64_t>(id);
                         MDB_val key;
                         key.mv_size = sizeof(uid);
@@ -536,26 +545,23 @@ namespace osmium {
                         for (auto member : rel.getMembers()) {
                             if (member.getType() ==
                                 ::RelationMember::Type::WAY) {
-                                extra_way_ids.push_back(
-                                    static_cast<int64_t>(member.getRef()));
+                                m_seek_way_ids.push_back(
+                                    static_cast<int64_t>(
+                                        member.getRef()));
                             }
                         }
                     }
 
-                    // Merge extra way IDs into filter
-                    for (int64_t wid : extra_way_ids) {
-                        m_id_filter.push_back(wid);
-                    }
+                    // Dedup way IDs
+                    std::sort(m_seek_way_ids.begin(),
+                              m_seek_way_ids.end());
+                    m_seek_way_ids.erase(
+                        std::unique(m_seek_way_ids.begin(),
+                                    m_seek_way_ids.end()),
+                        m_seek_way_ids.end());
 
-                    // Ways → member node IDs (all ways in filter)
-                    // De-duplicate first
-                    std::sort(m_id_filter.begin(), m_id_filter.end());
-                    m_id_filter.erase(
-                        std::unique(m_id_filter.begin(),
-                                    m_id_filter.end()),
-                        m_id_filter.end());
-
-                    for (int64_t id : m_id_filter) {
+                    // Ways → member node IDs
+                    for (int64_t id : m_seek_way_ids) {
                         uint64_t uid = static_cast<uint64_t>(id);
                         MDB_val key;
                         key.mv_size = sizeof(uid);
@@ -569,21 +575,18 @@ namespace osmium {
                         auto way = reader.getRoot<::Way>();
                         if (!way.hasNodes()) continue;
                         for (auto ref : way.getNodes()) {
-                            extra_node_ids.push_back(
+                            m_seek_node_ids.push_back(
                                 static_cast<int64_t>(ref));
                         }
                     }
 
-                    // Merge extra node IDs into filter
-                    for (int64_t nid : extra_node_ids) {
-                        m_id_filter.push_back(nid);
-                    }
-
-                    std::sort(m_id_filter.begin(), m_id_filter.end());
-                    m_id_filter.erase(
-                        std::unique(m_id_filter.begin(),
-                                    m_id_filter.end()),
-                        m_id_filter.end());
+                    // Dedup node IDs
+                    std::sort(m_seek_node_ids.begin(),
+                              m_seek_node_ids.end());
+                    m_seek_node_ids.erase(
+                        std::unique(m_seek_node_ids.begin(),
+                                    m_seek_node_ids.end()),
+                        m_seek_node_ids.end());
                 }
 
             public:
@@ -591,9 +594,17 @@ namespace osmium {
                 explicit OSMXParser(parser_arguments& args) :
                     Parser(args),
                     m_filename(std::move(args.filename)),
-                    m_id_filter(std::move(args.id_filter)) {
-                    // Sort for efficient iteration in ID order
-                    std::sort(m_id_filter.begin(), m_id_filter.end());
+                    m_seek_node_ids(std::move(args.seek_node_ids)),
+                    m_seek_way_ids(std::move(args.seek_way_ids)),
+                    m_seek_relation_ids(
+                        std::move(args.seek_relation_ids)) {
+                    // Sort each for efficient iteration in ID order
+                    std::sort(m_seek_node_ids.begin(),
+                              m_seek_node_ids.end());
+                    std::sort(m_seek_way_ids.begin(),
+                              m_seek_way_ids.end());
+                    std::sort(m_seek_relation_ids.begin(),
+                              m_seek_relation_ids.end());
                 }
 
                 OSMXParser(const OSMXParser&) = delete;
@@ -624,10 +635,11 @@ namespace osmium {
 
                     LmdbReader lmdb{m_filename};
 
-                    // In seek mode, expand the ID filter with member
-                    // dependencies so that the multipolygon assembler
-                    // and node location handler have the data they need.
-                    expand_id_filter(lmdb);
+                    // In seek mode, expand the typed ID vectors with
+                    // member dependencies so that the multipolygon
+                    // assembler and node location handler have the
+                    // data they need.
+                    expand_seek_ids(lmdb);
 
                     osmium::memory::Buffer buffer = new_buffer();
 

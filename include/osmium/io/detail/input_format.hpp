@@ -70,10 +70,13 @@ namespace osmium {
                 osmium::io::buffers_type buffers_kind;
                 bool want_buffered_pages_removed;
                 std::string filename;
-                // Optional ID filter for seek-based access (.osmx).
-                // When non-empty, the osmx parser uses mdb_get() seeks
-                // instead of full cursor scans.
-                std::vector<int64_t> id_filter;
+                // Optional typed ID filters for seek-based access (.osmx).
+                // When any vector is non-empty, the osmx parser uses
+                // mdb_get() seeks instead of full cursor scans. Each
+                // vector contains IDs for the corresponding element type.
+                std::vector<int64_t> seek_node_ids;
+                std::vector<int64_t> seek_way_ids;
+                std::vector<int64_t> seek_relation_ids;
             };
 
             class Parser {
